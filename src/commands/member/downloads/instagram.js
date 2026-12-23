@@ -35,8 +35,8 @@ export default {
         throw new WarningError("O link não é do Instagram!");
       }
       const video = await downloadSocialVideo(url, "instagram");
-      await sendSuccessReact();
       await sendVideoFromBuffer(video, "Vídeo baixado do Instagram");
+      await sendSuccessReact();
     } catch (error) {
       await sendErrorReply(socialDownloadError(error, "Instagram"));
     }

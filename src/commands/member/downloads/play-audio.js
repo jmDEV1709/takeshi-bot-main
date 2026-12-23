@@ -42,7 +42,7 @@ export default {
         remoteJid,
         {
           audio: await fs.promises.readFile(outputPath),
-          mimetype: "audio/mpeg",
+          mimetype: "audio/ogg; codecs=opus",
           ptt: false,
         },
         { quoted: webMessage },
@@ -64,14 +64,19 @@ export default {
         await sendErrorReply(
           "A hospedagem demorou demais para baixar o áudio. Tente novamente.",
         );
+      } else if (error.message === "MEDIA_INVALID") {
+        await sendErrorReply(
+          "O YouTube retornou um arquivo de áudio inválido ou incompleto. Tente outro vídeo.",
+        );
+      } else if (error.message === "MEDIA_CONVERSION_FAILED") {
+        await sendErrorReply(
+          "Não consegui converter o áudio para OGG/Opus compatível. Tente novamente mais tarde.",
+        );
       } else {
         console.error("Erro no comando play:", error);
         await sendErrorReply("Não consegui baixar o áudio agora. Tente outro link ou outra música.");
       }
     } finally {
-      if (outputPath) {
-        await fs.promises.unlink(outputPath).catch(() => {});
-      }
       if (outputPath) {
         await fs.promises.rm(path.dirname(outputPath), {
           recursive: true,

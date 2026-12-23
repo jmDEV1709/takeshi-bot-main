@@ -2,9 +2,10 @@ import axios from "axios";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { TEMP_DIR } from "../config.js";
-import { getRandomName } from "../utils/index.js";
+import { makeWhatsAppVideo } from "./media-processing.js";
 
 const DOWNLOAD_TIMEOUT = 120000;
 const execFileAsync = promisify(execFile);
@@ -106,12 +107,13 @@ async function findCookiesFile() {
   return null;
 }
 
-async function downloadWithYtDlp(url) {
-  const outputBase = path.resolve(TEMP_DIR, getRandomName());
+async function downloadWithYtDlp(url, outputDir) {
+  const outputTemplate = path.join(outputDir, "%(id)s.%(ext)s");
   const args = [
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
+    "--no-write-info-json",
     "--user-agent",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "--retries",
@@ -119,33 +121,54 @@ async function downloadWithYtDlp(url) {
     "--fragment-retries",
     "3",
     "-f",
-    "best[ext=mp4]/best",
+    "bestvideo*+bestaudio/best",
     "-o",
-    `${outputBase}.%(ext)s`,
+    outputTemplate,
     url,
   ];
   const cookiesFile = await findCookiesFile();
   if (cookiesFile) {
-    const writableCookieFile = `${outputBase}.cookies.txt`;
+    const writableCookieFile = path.join(outputDir, "cookies.txt");
     await fs.promises.copyFile(cookiesFile, writableCookieFile);
     args.unshift("--cookies", writableCookieFile);
   }
 
   try {
-    await execFileAsync(getYtDlpBinary(), args, {
-      timeout: DOWNLOAD_TIMEOUT,
-      maxBuffer: 1024 * 1024,
-    });
+    await execFileAsync(
+      getYtDlpBinary(),
+      [
+        ...args.slice(0, -1),
+        "--extractor-args",
+        "youtube:player_client=tv_embedded,android_vr,ios,mweb",
+        args.at(-1),
+      ],
+      {
+        timeout: DOWNLOAD_TIMEOUT,
+        maxBuffer: 1024 * 1024,
+      },
+    );
 
-    const files = (await fs.promises.readdir(TEMP_DIR)).filter((file) =>
-      file.startsWith(`${path.basename(outputBase)}.`),
+    const files = (await fs.promises.readdir(outputDir)).filter(
+      (file) => file !== "cookies.txt" && !file.endsWith(".part"),
     );
     if (!files.length) throw new Error("VIDEO_NOT_FOUND");
-    return await fs.promises.readFile(path.join(TEMP_DIR, files[0]));
+    const outputPath = path.join(outputDir, files[0]);
+    console.info(
+      `[media] yt-dlp social: bytes=${(await fs.promises.stat(outputPath)).size}`,
+    );
+    return outputPath;
   } catch (error) {
     const details = `${error.message || ""}\n${error.stderr || ""}`;
+    console.error(`[media] yt-dlp social falhou: ${details}`);
     if (/no video|requested format|unable to download|not found/i.test(details)) {
       throw new Error("VIDEO_NOT_FOUND");
+    }
+    if (
+      /http error 403|forbidden|sign in|not a bot|po token|login required/i.test(
+        details,
+      )
+    ) {
+      throw new Error("YTDLP_AUTH_REQUIRED");
     }
     if (error.code === "ENOENT") {
       throw new Error("YTDLP_NOT_FOUND");
@@ -154,59 +177,86 @@ async function downloadWithYtDlp(url) {
       throw new Error("DOWNLOAD_TIMEOUT");
     }
     throw error;
-  } finally {
-    const files = await fs.promises.readdir(TEMP_DIR).catch(() => []);
-    await Promise.all(
-      files
-        .filter((file) => file.startsWith(`${path.basename(outputBase)}.`))
-        .map((file) =>
-          fs.promises.unlink(path.join(TEMP_DIR, file)).catch(() => { }),
-        ),
-    );
   }
 }
 
 export async function downloadSocialVideo(url, platform) {
   const validUrl = validateUrl(url, platform);
   await fs.promises.mkdir(TEMP_DIR, { recursive: true });
+  const workDir = await fs.promises.mkdtemp(
+    path.join(TEMP_DIR, "social-"),
+  );
 
   try {
-    return await downloadWithYtDlp(validUrl);
-  } catch (error) {
-    if (error.message === "YTDLP_NOT_FOUND") throw error;
-  }
+    let ytDlpError;
+    try {
+      const sourcePath = await downloadWithYtDlp(validUrl, workDir);
+      const outputPath = path.join(workDir, "whatsapp-video.mp4");
+      const validatedPath = await makeWhatsAppVideo(sourcePath, outputPath);
+      return await fs.promises.readFile(validatedPath);
+    } catch (error) {
+      ytDlpError = error;
+      console.warn(
+        `[media] vídeo de ${platform} via yt-dlp inválido/indisponível: ${error.message}`,
+      );
+    }
 
-  let downloadUrl;
-  try {
-    downloadUrl = await resolveScraperUrl(validUrl, platform);
-  } catch {
-    downloadUrl = null;
-  }
+    try {
+      const downloadUrl = await resolveScraperUrl(validUrl, platform);
+      const response = await axios({
+        method: "get",
+        url: downloadUrl,
+        responseType: "stream",
+        timeout: DOWNLOAD_TIMEOUT,
+        maxRedirects: 5,
+        validateStatus: (status) => status >= 200 && status < 300,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+          Accept: "video/*,application/octet-stream;q=0.9,*/*;q=0.8",
+        },
+      });
 
-  if (!downloadUrl) return downloadWithYtDlp(validUrl);
-
-  try {
-    const response = await axios({
-      method: "get",
-      url: downloadUrl,
-      responseType: "arraybuffer",
-      timeout: DOWNLOAD_TIMEOUT,
-      maxRedirects: 5,
-      validateStatus: (status) => status >= 200 && status < 300,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
-        Accept: "*/*",
-      },
-    });
-
-    return Buffer.from(response.data);
-  } catch (error) {
-    console.warn(
-      `Download direto do ${platform} falhou; tentando yt-dlp:`,
-      error.message,
-    );
-    return downloadWithYtDlp(validUrl);
+      const contentType = response.headers["content-type"] || "desconhecido";
+      const sourcePath = path.join(workDir, "social-source");
+      await pipeline(response.data, fs.createWriteStream(sourcePath));
+      const { size } = await fs.promises.stat(sourcePath);
+      console.info(
+        `[media] HTTP ${response.status} social ${platform}: content-type=${contentType}, bytes=${size}`,
+      );
+      const outputPath = path.join(workDir, "whatsapp-video.mp4");
+      const validatedPath = await makeWhatsAppVideo(sourcePath, outputPath);
+      return await fs.promises.readFile(validatedPath);
+    } catch (error) {
+      error.response?.data?.destroy?.();
+      const status = error.response?.status || "sem status";
+      const contentType =
+        error.response?.headers?.["content-type"] || "desconhecido";
+      console.error(
+        `[media] download direto social falhou: HTTP ${status}, content-type=${contentType}, motivo=${error.message}`,
+      );
+      if (error.message === "MEDIA_INVALID") {
+        throw error;
+      }
+      if (
+        error.message === "MEDIA_CONVERSION_FAILED" &&
+        ytDlpError?.message === "YTDLP_NOT_FOUND"
+      ) {
+        throw error;
+      }
+      if (ytDlpError?.message === "YTDLP_NOT_FOUND") {
+        throw ytDlpError;
+      }
+      if (ytDlpError?.message === "YTDLP_AUTH_REQUIRED") {
+        throw ytDlpError;
+      }
+      if (ytDlpError?.message === "VIDEO_NOT_FOUND") {
+        throw ytDlpError;
+      }
+      throw error;
+    }
+  } finally {
+    await fs.promises.rm(workDir, { recursive: true, force: true });
   }
 }
 
@@ -214,10 +264,23 @@ export function socialDownloadError(error, platformName) {
   if (error.message === "INVALID_URL") return "O link enviado não é válido.";
   if (error.message === "WRONG_PLATFORM") return `Esse link não pertence ao ${platformName}.`;
   if (error.message === "VIDEO_NOT_FOUND") return `Não encontrei vídeo disponível no ${platformName}.`;
+  if (error.message === "MEDIA_INVALID") {
+    return `O ${platformName} retornou um arquivo inválido ou incompleto. Tente outro link mais tarde.`;
+  }
+  if (error.message === "MEDIA_CONVERSION_FAILED") {
+    return `O vídeo do ${platformName} foi encontrado, mas não pôde ser convertido para um formato compatível com o WhatsApp.`;
+  }
   if (error.message === "YTDLP_NOT_FOUND") {
     return "O componente de download não está instalado no servidor. Reconstrua o Docker ou execute o instalador atualizado.";
   }
-  if (error.code === "ETIMEDOUT" || error.code === "ECONNABORTED") {
+  if (error.message === "YTDLP_AUTH_REQUIRED") {
+    return "A plataforma bloqueou o download por verificação/limite de IP. Use cookies atualizados ou tente novamente mais tarde.";
+  }
+  if (
+    error.message === "DOWNLOAD_TIMEOUT" ||
+    error.code === "ETIMEDOUT" ||
+    error.code === "ECONNABORTED"
+  ) {
     return "O download demorou demais e foi cancelado.";
   }
   return `Não consegui baixar o vídeo do ${platformName}. Tente novamente.`;

@@ -32,8 +32,8 @@ export default {
 
     try {
       const video = await downloadSocialVideo(url, "x");
-      await sendSuccessReact();
       await sendVideoFromBuffer(video, "Vídeo baixado do X");
+      await sendSuccessReact();
     } catch (error) {
       await sendErrorReply(socialDownloadError(error, "X/Twitter"));
     }
