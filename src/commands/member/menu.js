@@ -5,8 +5,8 @@ import { menuMessage } from "../../menu.js";
 export default {
   name: "menu",
   description: "Menu de comandos",
-  commands: ["menu", "help"],
-  usage: `${PREFIX}menu`,
+  commands: ["mn"],
+  usage: `${PREFIX}mn`,
   /**
    * @param {CommandHandleProps} props
    */
