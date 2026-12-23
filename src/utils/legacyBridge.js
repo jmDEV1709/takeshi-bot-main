@@ -1,5 +1,4 @@
 import { createRequire } from "node:module";
-import { LEGACY_PREFIX } from "../config.js";
 import { isAdmin } from "../middlewares/index.js";
 
 const require = createRequire(import.meta.url);
@@ -121,9 +120,7 @@ export async function executeLegacyCommand({
   const handler = getHandler(commandName);
 
   if (!handler) {
-    await sendReply(
-      `Comando não encontrado no modo ${LEGACY_PREFIX}. Use ${LEGACY_PREFIX}menu.`,
-    );
+    await sendReply("Comando errado! Confere a escrita e tenta de novo 😅");
     return true;
   }
 

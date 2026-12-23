@@ -140,8 +140,12 @@ export async function dynamicCommand(paramsHandler, startProcess) {
       if (fullMessage.toLocaleLowerCase().includes("prefixo")) {
         await sendReact(BOT_EMOJI);
         const groupPrefix = getPrefix(remoteJid);
-        await sendReply(
-          `O padrão é: ${groupPrefix}\nUse ${groupPrefix}menu para ver os comandos disponíveis!`
+        await sendReply(`O padrão é: ${groupPrefix}`);
+      }
+
+      if (prefixIsValid && !hasTypeAndCommand({ type, command })) {
+        await sendWarningReply(
+          "Comando errado! Confere a escrita e tenta de novo 😅",
         );
       }
 
@@ -197,16 +201,14 @@ export async function dynamicCommand(paramsHandler, startProcess) {
 
   if (fullMessage === groupPrefix) {
     await sendReact(BOT_EMOJI);
-    await sendReply(
-      `Este é meu prefixo! Use ${groupPrefix}menu para ver os comandos disponíveis!`
-    );
+    await sendReply(`Este é meu prefixo! Digite-o antes do comando.`);
 
     return;
   }
 
   if (!hasTypeAndCommand({ type, command })) {
     await sendWarningReply(
-      `Comando não encontrado! Use ${groupPrefix}menu para ver os comandos disponíveis!`
+      "Comando errado! Confere a escrita e tenta de novo 😅",
     );
 
     return;

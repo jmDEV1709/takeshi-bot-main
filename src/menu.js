@@ -122,8 +122,6 @@ export function menuMessage(groupJid) {
 ▢ • ${prefix}lutar
 ▢ • ${prefix}matar
 ▢ • ${prefix}socar
-▢ • ${prefix}rankbunda
-▢ • ${prefix}rankpenis
 ▢
 ╰━━─「🎡」─━━
 
