@@ -3,9 +3,12 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { TEMP_DIR } from "../config.js";
+import {
+  makeWhatsAppAudio,
+  makeWhatsAppVideo,
+} from "./media-processing.js";
 
 const execFileAsync = promisify(execFile);
-// Linha 8: Priorize clientes que não exigem PO Token em servidor
 const YOUTUBE_PLAYER_CLIENTS = ["tv_embedded", "android_vr", "ios", "mweb"];
 function isUrl(value) {
   return /^https?:\/\//i.test(value);
@@ -68,12 +71,18 @@ function findCookiesFile() {
 function getDownloadError(error, mediaType) {
   const details = `${error.message || ""}\n${error.stderr || ""}`;
 
+  if (
+    error.message === "MEDIA_INVALID" ||
+    error.message === "MEDIA_CONVERSION_FAILED"
+  ) {
+    return error;
+  }
   if (/no results|video unavailable/i.test(details)) {
     return new Error("SEARCH_NO_RESULTS");
   }
 
   if (
-    /sign in|not a bot|confirm you.re not a bot|login required|authentication|po token/i.test(
+    /sign in|not a bot|confirm you.re not a bot|login required|authentication|po token|http error 403|forbidden/i.test(
       details,
     )
   ) {
@@ -102,6 +111,7 @@ function getDownloadError(error, mediaType) {
 }
 
 async function downloadYouTubeMedia(url, mediaType) {
+  const cookiesFile = findCookiesFile();
   await fs.promises.mkdir(TEMP_DIR, { recursive: true });
   const outputDir = await fs.promises.mkdtemp(
     path.join(TEMP_DIR, "play-"),
@@ -111,6 +121,7 @@ async function downloadYouTubeMedia(url, mediaType) {
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
+    "--no-write-info-json",
     "--retries",
     "3",
     "--fragment-retries",
@@ -126,11 +137,8 @@ async function downloadYouTubeMedia(url, mediaType) {
 
   if (mediaType === "audio") {
     ytDlpArgs.push(
-      "--extract-audio",
-      "--audio-format",
-      "mp3",
-      "--audio-quality",
-      "0",
+      "--format",
+      "bestaudio/best",
     );
   } else {
     ytDlpArgs.push(
@@ -146,10 +154,14 @@ async function downloadYouTubeMedia(url, mediaType) {
     ytDlpArgs.push("--ffmpeg-location", ffmpegLocation);
   }
 
-  const cookiesFile = findCookiesFile();
   if (cookiesFile) {
     const writableCookieFile = path.join(outputDir, "cookies.txt");
-    await fs.promises.copyFile(cookiesFile, writableCookieFile);
+    try {
+      await fs.promises.copyFile(cookiesFile, writableCookieFile);
+    } catch (error) {
+      await fs.promises.rm(outputDir, { recursive: true, force: true });
+      throw error;
+    }
     ytDlpArgs.unshift("--cookies", writableCookieFile);
   }
 
@@ -159,6 +171,18 @@ async function downloadYouTubeMedia(url, mediaType) {
 
   try {
     for (const playerClient of YOUTUBE_PLAYER_CLIENTS) {
+      const sourceFiles = async () =>
+        (await fs.promises.readdir(outputDir))
+          .filter(
+            (file) =>
+              file !== "cookies.txt" &&
+              file !== "audio.ogg" &&
+              file !== "video.mp4" &&
+              !file.endsWith(".part") &&
+              !file.endsWith(".ytdl"),
+          )
+          .map((file) => path.join(outputDir, file));
+
       try {
         await execFileAsync(
           getYtDlpBinary(),
@@ -173,42 +197,60 @@ async function downloadYouTubeMedia(url, mediaType) {
             timeout: 300000,
           },
         );
-
-        const expectedExtensions =
-          mediaType === "audio" ? [".mp3"] : [".mp4", ".mkv", ".webm"];
-        const files = (await fs.promises.readdir(outputDir)).filter((file) =>
-          expectedExtensions.some((extension) => file.endsWith(extension)),
-        );
-        if (files.length) {
-          return { outputPath: path.join(outputDir, files[0]), outputDir };
-        }
       } catch (error) {
         lastError = error;
-        const expectedExtensions =
-          mediaType === "audio" ? [".mp3"] : [".mp4", ".mkv", ".webm"];
-        const completedFiles = (await fs.promises.readdir(outputDir)).filter((file) =>
-          expectedExtensions.some((extension) => file.endsWith(extension)),
+        console.error(
+          `[media] yt-dlp YouTube (${mediaType}, client=${playerClient}) falhou: ${error.message}\n${error.stderr || ""}`,
         );
-        if (completedFiles.length) {
-          return {
-            outputPath: path.join(outputDir, completedFiles[0]),
-            outputDir,
-          };
-        }
-
-        const details = `${error.message || ""}\n${error.stderr || ""}`;
-        if (/enoent|yt-dlp/i.test(error.code || "") || error.code === "ENOENT") {
+        if (error.code === "ENOENT") {
           break;
         }
-        const partialFiles = await fs.promises.readdir(outputDir);
-        await Promise.all(
-          partialFiles
-            .filter((file) => file !== "cookies.txt")
-            .map((file) =>
-            fs.promises.rm(path.join(outputDir, file), { force: true }),
-            ),
-        );
       }
+
+      const files = await sourceFiles();
+      if (!files.length) {
+        lastError ||= new Error(
+          mediaType === "audio" ? "AUDIO_NOT_FOUND" : "VIDEO_NOT_FOUND",
+        );
+        const partialFiles = (await fs.promises.readdir(outputDir)).filter(
+          (file) => file !== "cookies.txt",
+        );
+        await Promise.all(
+          partialFiles.map((file) =>
+            fs.promises.rm(path.join(outputDir, file), { force: true }),
+          ),
+        );
+        continue;
+      }
+
+      for (const sourcePath of files) {
+        const outputPath = path.join(
+          outputDir,
+          mediaType === "audio" ? "audio.ogg" : "video.mp4",
+        );
+        try {
+          const normalizedPath =
+            mediaType === "audio"
+              ? await makeWhatsAppAudio(sourcePath, outputPath)
+              : await makeWhatsAppVideo(sourcePath, outputPath);
+          return { outputPath: normalizedPath, outputDir };
+        } catch (error) {
+          lastError = error;
+          console.error(
+            `[media] fonte YouTube inválida/incompatível (${path.basename(sourcePath)}): ${error.message}`,
+          );
+        }
+      }
+
+      await Promise.all(
+        (await sourceFiles()).map((file) =>
+          fs.promises.rm(file, { force: true }),
+        ),
+      );
+      await fs.promises.rm(
+        path.join(outputDir, mediaType === "audio" ? "audio.ogg" : "video.mp4"),
+        { force: true },
+      );
     }
 
     if (lastError) {

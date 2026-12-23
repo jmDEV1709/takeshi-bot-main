@@ -33,8 +33,8 @@ export default {
         throw new WarningError("O link não é do TikTok!");
       }
       const video = await downloadSocialVideo(url, "tiktok");
-      await sendSuccessReact();
       await sendVideoFromBuffer(video, "Vídeo baixado do TikTok");
+      await sendSuccessReact();
     } catch (error) {
       await sendErrorReply(socialDownloadError(error, "TikTok"));
     }

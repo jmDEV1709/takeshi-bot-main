@@ -40,7 +40,7 @@ export default {
         remoteJid,
         {
           audio: await fs.promises.readFile(download.outputPath),
-          mimetype: "audio/mpeg",
+          mimetype: "audio/ogg; codecs=opus",
           ptt: false,
         },
         { quoted: webMessage },
@@ -54,6 +54,14 @@ export default {
           "O YouTube bloqueou este download. Renove o cookies.txt ou tente outro vídeo público.",
         YTDLP_NOT_FOUND:
           "O componente de download não está instalado no servidor.",
+        YTDLP_TIMEOUT:
+          "O YouTube demorou demais para baixar o áudio. Tente novamente.",
+        YOUTUBE_AUTH_REQUIRED:
+          "O YouTube bloqueou o download. Atualize cookies.txt ou tente outro vídeo público.",
+        MEDIA_INVALID:
+          "O YouTube retornou um arquivo de áudio inválido ou incompleto. Tente outro vídeo.",
+        MEDIA_CONVERSION_FAILED:
+          "Não consegui converter o áudio para OGG/Opus compatível. Tente novamente mais tarde.",
       };
       await sendErrorReply(
         messages[error.message] ||
